@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { createRequest, fetchHealth, fetchMaterials, fetchRequests } from "./api/requestsApi";
+import { approveRequest, createRequest, fetchHealth, fetchMaterials, fetchRequests } from "./api/requestsApi";
 
 const INITIAL_FORM = {
   materialId: "1",
@@ -28,7 +28,7 @@ export default function App() {
   const [materials, setMaterials] = useState([]);
   const [requests, setRequests] = useState([]);
   const [form, setForm] = useState(INITIAL_FORM);
-  const [filters, setFilters] = useState({ status: "" });
+  const [filters, setFilters] = useState({ status: "", month: "" });
   const [banner, setBanner] = useState(null);
 
   async function refreshList(nextFilters = filters) {
@@ -66,6 +66,16 @@ export default function App() {
     const next = { ...filters, [field]: value };
     setFilters(next);
     refreshList(next);
+  }
+
+  async function handleApprove(id) {
+    try {
+      await approveRequest(id);
+      setBanner({ type: "ok", text: `Đã duyệt yêu cầu #${id}` });
+      await refreshList();
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
   }
 
   return (
@@ -130,11 +140,30 @@ export default function App() {
               <option key={value} value={value}>{label}</option>
             ))}
           </select>
+          <input
+            type="month"
+            aria-label="Lọc theo tháng"
+            value={filters.month}
+            onChange={(e) => changeFilter("month", e.target.value)}
+          />
+          {(filters.status || filters.month) && (
+            <button
+              type="button"
+              className="secondary"
+              onClick={() => {
+                const reset = { status: "", month: "" };
+                setFilters(reset);
+                refreshList(reset);
+              }}
+            >
+              Xóa lọc
+            </button>
+          )}
         </div>
         <table>
           <thead>
             <tr>
-              <th>ID</th><th>Vật tư</th><th>Phòng ban</th><th>Ngày cần</th><th>Số lượng</th><th>Tiền hàng</th><th>Trạng thái</th>
+              <th>ID</th><th>Vật tư</th><th>Phòng ban</th><th>Ngày cần</th><th>Số lượng</th><th>Tiền hàng</th><th>Trạng thái</th><th>Thao tác</th>
             </tr>
           </thead>
           <tbody>
@@ -147,6 +176,13 @@ export default function App() {
                 <td>{request.quantity}</td>
                 <td>{money(request.baseAmount + request.addedAmount)}</td>
                 <td>{STATUS_LABELS[request.status] || request.status}</td>
+                <td>
+                  {request.status === "PENDING" && (
+                    <button type="button" onClick={() => handleApprove(request.id)}>
+                      Duyệt
+                    </button>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>
