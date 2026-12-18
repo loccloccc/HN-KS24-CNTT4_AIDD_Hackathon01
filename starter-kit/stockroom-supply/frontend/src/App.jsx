@@ -4,9 +4,11 @@ import {
   createRequest,
   fetchHealth,
   fetchMaterials,
+  fetchMonthlyReport,
   fetchRequestDetail,
   fetchRequests,
   increaseRequestQuantity,
+  issueRequest,
 } from "./api/requestsApi";
 
 const INITIAL_FORM = {
@@ -29,6 +31,11 @@ const CATEGORY_LABELS = {
   IT: "Thiết bị tin học",
 };
 
+const DELIVERY_LABELS = {
+  PICKUP: "Tự lấy",
+  DOOR: "Giao tận nơi",
+};
+
 const money = (value) => `${Number(value || 0).toLocaleString("vi-VN")} VND`;
 
 export default function App() {
@@ -40,6 +47,9 @@ export default function App() {
   const [banner, setBanner] = useState(null);
   const [selectedDetail, setSelectedDetail] = useState(null);
   const [increaseForm, setIncreaseForm] = useState(null);
+  const [issueForm, setIssueForm] = useState(null);
+  const [reportMonth, setReportMonth] = useState("2026-12");
+  const [reportData, setReportData] = useState(null);
 
   async function refreshList(nextFilters = filters) {
     try {
@@ -131,6 +141,53 @@ export default function App() {
     }
   }
 
+  function openIssueForm(request) {
+    setIncreaseForm(null);
+    setIssueForm({
+      id: request.id,
+      materialName: request.material?.name || "",
+      quantity: request.quantity,
+      stockQuantity: request.material?.stockQuantity ?? 0,
+      goodsAmount: request.baseAmount + request.addedAmount,
+      deliveryType: "PICKUP",
+    });
+  }
+
+  async function handleIssueSubmit(event) {
+    event.preventDefault();
+    if (!issueForm) return;
+    try {
+      const data = await issueRequest(issueForm.id, issueForm.deliveryType);
+      setBanner({
+        type: "ok",
+        text: `Đã xuất kho yêu cầu #${issueForm.id} (${DELIVERY_LABELS[data.request.deliveryType] || data.request.deliveryType} · Tổng thanh toán: ${money(data.request.totalAmount)})`,
+      });
+      const issuedId = issueForm.id;
+      setIssueForm(null);
+      await refreshList();
+      if (selectedDetail?.request?.id === issuedId) {
+        const detailData = await fetchRequestDetail(issuedId);
+        setSelectedDetail(detailData);
+      }
+      if (reportData) {
+        const updatedReport = await fetchMonthlyReport(reportData.month);
+        setReportData(updatedReport);
+      }
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  async function handleLoadReport(event) {
+    event.preventDefault();
+    try {
+      const data = await fetchMonthlyReport(reportMonth);
+      setReportData(data);
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
   return (
     <div>
       <h1>StockRoom</h1>
@@ -216,7 +273,7 @@ export default function App() {
         <table>
           <thead>
             <tr>
-              <th>ID</th><th>Vật tư</th><th>Phòng ban</th><th>Ngày cần</th><th>Số lượng</th><th>Lần tăng</th><th>Tiền hàng</th><th>Trạng thái</th><th>Thao tác</th>
+              <th>ID</th><th>Vật tư</th><th>Phòng ban</th><th>Ngày cần</th><th>Số lượng</th><th>Lần tăng</th><th>Tiền hàng</th><th>Tổng cộng</th><th>Trạng thái</th><th>Thao tác</th>
             </tr>
           </thead>
           <tbody>
@@ -229,6 +286,7 @@ export default function App() {
                 <td>{request.quantity}</td>
                 <td>{request.modifyCount}/3</td>
                 <td>{money(request.baseAmount + request.addedAmount)}</td>
+                <td>{request.status === "ISSUED" ? money(request.totalAmount) : "—"}</td>
                 <td>{STATUS_LABELS[request.status] || request.status}</td>
                 <td>
                   <div className="actions-cell">
@@ -242,6 +300,11 @@ export default function App() {
                         Tăng SL
                       </button>
                     )}
+                    {request.status === "APPROVED" && (
+                      <button type="button" onClick={() => openIssueForm(request)}>
+                        Xuất kho
+                      </button>
+                    )}
                     <button type="button" className="secondary" onClick={() => handleViewDetail(request.id)}>
                       Chi tiết
                     </button>
@@ -252,6 +315,29 @@ export default function App() {
           </tbody>
         </table>
       </div>
+
+      {issueForm && (
+        <div className="card">
+          <h3>Xuất kho yêu cầu #{issueForm.id}</h3>
+          <div className="meta">
+            Vật tư: {issueForm.materialName} · Số lượng xuất: {issueForm.quantity} · Tồn kho hiện tại: {issueForm.stockQuantity} · Tiền hàng: {money(issueForm.goodsAmount)}
+          </div>
+          <form className="filter-row" onSubmit={handleIssueSubmit}>
+            <select
+              aria-label="Phương thức nhận hàng"
+              value={issueForm.deliveryType}
+              onChange={(e) => setIssueForm({ ...issueForm, deliveryType: e.target.value })}
+            >
+              <option value="PICKUP">Tự lấy (PICKUP - Miễn phí)</option>
+              <option value="DOOR">Giao tận nơi (DOOR - 30.000 VND, miễn phí từ 1.500.000 VND)</option>
+            </select>
+            <button type="submit">Xác nhận xuất kho</button>
+            <button type="button" className="secondary" onClick={() => setIssueForm(null)}>
+              Hủy
+            </button>
+          </form>
+        </div>
+      )}
 
       {increaseForm && (
         <div className="card">
@@ -287,6 +373,14 @@ export default function App() {
             {STATUS_LABELS[selectedDetail.request.status] || selectedDetail.request.status} · Số lần tăng:{" "}
             {selectedDetail.request.modifyCount}/3 · Tiền gốc: {money(selectedDetail.request.baseAmount)} · Phí tăng thêm:{" "}
             {money(selectedDetail.request.addedAmount)}
+            {selectedDetail.request.status === "ISSUED" && (
+              <>
+                {" "}
+                · Cách giao: {DELIVERY_LABELS[selectedDetail.request.deliveryType] || selectedDetail.request.deliveryType} · Phí QL:{" "}
+                {money(selectedDetail.request.handlingFee)} · Phí giao: {money(selectedDetail.request.deliveryFee)} · Tổng thanh toán:{" "}
+                {money(selectedDetail.request.totalAmount)} · Ngày xuất: {selectedDetail.request.issuedDate}
+              </>
+            )}
           </div>
           {selectedDetail.history.length === 0 ? (
             <div className="meta">Chưa có lịch sử tăng số lượng.</div>
@@ -313,6 +407,41 @@ export default function App() {
           )}
         </div>
       )}
+
+      <div className="card">
+        <h3>Báo cáo xuất kho theo tháng (theo ngày xuất)</h3>
+        <form className="filter-row" onSubmit={handleLoadReport}>
+          <input
+            type="month"
+            aria-label="Tháng báo cáo"
+            value={reportMonth}
+            onChange={(e) => setReportMonth(e.target.value)}
+          />
+          <button type="submit">Xem báo cáo</button>
+        </form>
+        {reportData && (
+          <table>
+            <thead>
+              <tr>
+                <th>Nhóm vật tư</th><th>Số phiếu</th><th>Tổng SL</th><th>Tiền hàng</th><th>Phí quản lý</th><th>Phí giao hàng</th><th>Tổng thanh toán</th>
+              </tr>
+            </thead>
+            <tbody>
+              {reportData.categories.map((item) => (
+                <tr key={item.category}>
+                  <td>{CATEGORY_LABELS[item.category] || item.category} ({item.category})</td>
+                  <td>{item.requestCount}</td>
+                  <td>{item.totalQuantity}</td>
+                  <td>{money(item.goodsAmount)}</td>
+                  <td>{money(item.handlingFee)}</td>
+                  <td>{money(item.deliveryFee)}</td>
+                  <td>{money(item.totalAmount)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
     </div>
   );
 }

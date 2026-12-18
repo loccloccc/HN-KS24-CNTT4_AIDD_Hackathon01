@@ -2,16 +2,22 @@ package com.stockroom.service;
 
 import com.stockroom.dto.CreateIssueRequest;
 import com.stockroom.exception.ApiException;
+import com.stockroom.model.DeliveryType;
 import com.stockroom.model.IssueRequest;
 import com.stockroom.model.Material;
+import com.stockroom.model.MaterialCategory;
 import com.stockroom.model.QuantityIncreaseLog;
 import com.stockroom.model.RequestStatus;
 import com.stockroom.repository.IssueRequestRepository;
 import com.stockroom.repository.MaterialRepository;
 import com.stockroom.repository.QuantityIncreaseLogRepository;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import jakarta.persistence.PersistenceContext;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.format.DateTimeParseException;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import org.springframework.beans.factory.annotation.Value;
@@ -25,11 +31,18 @@ public class IssueRequestService {
   public static final int MAX_ADDED_UNITS = 60;
   public static final int FULL_PRICE_UNITS = 20;
   public static final int SECOND_TIER_LAST_UNIT = 40;
+  public static final int MIN_HANDLING_FEE = 10000;
+  public static final int HANDLING_ROUND_UNIT = 1000;
+  public static final long DOOR_FREE_THRESHOLD = 1500000L;
+  public static final int DOOR_DELIVERY_FEE = 30000;
 
   private final IssueRequestRepository issueRequestRepository;
   private final MaterialRepository materialRepository;
   private final QuantityIncreaseLogRepository quantityIncreaseLogRepository;
   private final String configuredToday;
+
+  @PersistenceContext
+  private EntityManager entityManager;
 
   public IssueRequestService(
       IssueRequestRepository issueRequestRepository,
@@ -40,6 +53,16 @@ public class IssueRequestService {
     this.materialRepository = materialRepository;
     this.quantityIncreaseLogRepository = quantityIncreaseLogRepository;
     this.configuredToday = configuredToday;
+  }
+
+  IssueRequestService(
+      IssueRequestRepository issueRequestRepository,
+      MaterialRepository materialRepository,
+      QuantityIncreaseLogRepository quantityIncreaseLogRepository,
+      EntityManager entityManager,
+      String configuredToday) {
+    this(issueRequestRepository, materialRepository, quantityIncreaseLogRepository, configuredToday);
+    this.entityManager = entityManager;
   }
 
   public LocalDate getToday() {
@@ -79,6 +102,29 @@ public class IssueRequestService {
     return unitPrice * fullPriceUnits
         + (int) Math.round(unitPrice * 0.9 * secondTierUnits)
         + (int) Math.round(unitPrice * 0.8 * thirdTierUnits);
+  }
+
+  /**
+   * Handling fee is 2% of goodsAmount floored to 1,000 VND, with a minimum of 10,000 VND.
+   */
+  public static int calculateHandlingFee(long goodsAmount) {
+    if (goodsAmount < 0 || goodsAmount > Long.MAX_VALUE / 2L) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "Goods amount is out of supported range");
+    }
+    long twoPercent = (goodsAmount * 2L) / 100L;
+    long floored = (twoPercent / HANDLING_ROUND_UNIT) * HANDLING_ROUND_UNIT;
+    long fee = Math.max(MIN_HANDLING_FEE, floored);
+    if (fee > Integer.MAX_VALUE) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "Handling fee exceeds maximum supported amount");
+    }
+    return (int) fee;
+  }
+
+  public static int calculateDeliveryFee(DeliveryType deliveryType, long goodsAmount) {
+    if (deliveryType == DeliveryType.DOOR && goodsAmount < DOOR_FREE_THRESHOLD) {
+      return DOOR_DELIVERY_FEE;
+    }
+    return 0;
   }
 
   public List<Material> listMaterials() {
@@ -225,5 +271,114 @@ public class IssueRequestService {
 
     List<QuantityIncreaseLog> history = quantityIncreaseLogRepository.findByRequestIdOrderByIdAsc(requestId);
     return Map.of("request", saved, "fee", fee, "history", history);
+  }
+
+  @Transactional
+  public IssueRequest issueRequest(Long requestId, String rawDeliveryType) {
+    if (rawDeliveryType == null || rawDeliveryType.isBlank()) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "deliveryType is required");
+    }
+    DeliveryType deliveryType;
+    try {
+      deliveryType = DeliveryType.valueOf(rawDeliveryType);
+    } catch (IllegalArgumentException ex) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "deliveryType must be PICKUP or DOOR");
+    }
+
+    IssueRequest request = issueRequestRepository.findByIdForUpdate(requestId)
+        .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Request not found"));
+    if (request.getStatus() != RequestStatus.APPROVED) {
+      throw new ApiException(HttpStatus.CONFLICT, "Only APPROVED requests can be issued");
+    }
+
+    Material material = materialRepository.findByIdForUpdate(request.getMaterial().getId())
+        .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Material not found"));
+    if (entityManager == null) {
+      throw new IllegalStateException("EntityManager is required to refresh locked material");
+    }
+    entityManager.refresh(material, LockModeType.PESSIMISTIC_WRITE);
+
+    if (request.getQuantity() > material.getStockQuantity()) {
+      throw new ApiException(HttpStatus.CONFLICT, "Not enough stock to issue this request");
+    }
+
+    long goodsAmount = (long) request.getBaseAmount() + request.getAddedAmount();
+    if (goodsAmount < 0 || goodsAmount > Integer.MAX_VALUE) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "Goods amount exceeds maximum supported amount");
+    }
+    int handlingFee = calculateHandlingFee(goodsAmount);
+    int deliveryFee = calculateDeliveryFee(deliveryType, goodsAmount);
+    long totalLong = goodsAmount + handlingFee + deliveryFee;
+    if (totalLong > Integer.MAX_VALUE) {
+      throw new ApiException(HttpStatus.BAD_REQUEST, "Total amount exceeds maximum supported amount");
+    }
+
+    material.setStockQuantity(material.getStockQuantity() - request.getQuantity());
+    materialRepository.save(material);
+
+    request.setMaterial(material);
+    request.setDeliveryType(deliveryType);
+    request.setHandlingFee(handlingFee);
+    request.setDeliveryFee(deliveryFee);
+    request.setTotalAmount((int) totalLong);
+    request.setStatus(RequestStatus.ISSUED);
+    request.setIssuedDate(getToday());
+    return issueRequestRepository.save(request);
+  }
+
+  public Map<String, Object> getMonthlyReport(String rawMonth) {
+    YearMonth targetMonth = parseStrictMonth(rawMonth, "month");
+    LocalDate startDate = targetMonth.atDay(1);
+    LocalDate endDate = targetMonth.plusMonths(1).atDay(1);
+
+    List<IssueRequest> issuedRequests =
+        issueRequestRepository.findIssuedInDateRange(RequestStatus.ISSUED, startDate, endDate);
+
+    Map<MaterialCategory, CategoryAccumulator> accumulators = new EnumMap<>(MaterialCategory.class);
+    for (MaterialCategory category : MaterialCategory.values()) {
+      accumulators.put(category, new CategoryAccumulator(category));
+    }
+    for (IssueRequest request : issuedRequests) {
+      accumulators.get(request.getMaterial().getCategory()).add(request);
+    }
+
+    List<Map<String, Object>> categories = accumulators.values().stream()
+        .map(CategoryAccumulator::toMap)
+        .toList();
+    return Map.of("month", targetMonth.toString(), "categories", categories);
+  }
+
+  private static final class CategoryAccumulator {
+    private final MaterialCategory category;
+    private long requestCount = 0;
+    private long totalQuantity = 0;
+    private long goodsAmount = 0;
+    private long handlingFee = 0;
+    private long deliveryFee = 0;
+    private long totalAmount = 0;
+
+    private CategoryAccumulator(MaterialCategory category) {
+      this.category = category;
+    }
+
+    private void add(IssueRequest request) {
+      requestCount += 1;
+      totalQuantity += request.getQuantity();
+      goodsAmount += (long) request.getBaseAmount() + request.getAddedAmount();
+      handlingFee += request.getHandlingFee();
+      deliveryFee += request.getDeliveryFee();
+      totalAmount += request.getTotalAmount();
+    }
+
+    private Map<String, Object> toMap() {
+      return Map.of(
+          "category", category.name(),
+          "requestCount", requestCount,
+          "totalQuantity", totalQuantity,
+          "goodsAmount", goodsAmount,
+          "handlingFee", handlingFee,
+          "deliveryFee", deliveryFee,
+          "totalAmount", totalAmount);
+    }
   }
 }
