@@ -1,5 +1,13 @@
 import { useEffect, useState } from "react";
-import { approveRequest, createRequest, fetchHealth, fetchMaterials, fetchRequests } from "./api/requestsApi";
+import {
+  approveRequest,
+  createRequest,
+  fetchHealth,
+  fetchMaterials,
+  fetchRequestDetail,
+  fetchRequests,
+  increaseRequestQuantity,
+} from "./api/requestsApi";
 
 const INITIAL_FORM = {
   materialId: "1",
@@ -30,6 +38,8 @@ export default function App() {
   const [form, setForm] = useState(INITIAL_FORM);
   const [filters, setFilters] = useState({ status: "", month: "" });
   const [banner, setBanner] = useState(null);
+  const [selectedDetail, setSelectedDetail] = useState(null);
+  const [increaseForm, setIncreaseForm] = useState(null);
 
   async function refreshList(nextFilters = filters) {
     try {
@@ -72,6 +82,49 @@ export default function App() {
     try {
       await approveRequest(id);
       setBanner({ type: "ok", text: `Đã duyệt yêu cầu #${id}` });
+      await refreshList();
+      if (selectedDetail?.request?.id === id) {
+        const detailData = await fetchRequestDetail(id);
+        setSelectedDetail(detailData);
+      }
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  async function handleViewDetail(id) {
+    try {
+      const detailData = await fetchRequestDetail(id);
+      setSelectedDetail(detailData);
+    } catch (err) {
+      setBanner({ type: "err", text: err.message });
+    }
+  }
+
+  async function openIncreaseForm(request) {
+    setIncreaseForm({
+      id: request.id,
+      materialName: request.material?.name || "",
+      packSize: request.material?.packSize || 1,
+      stockQuantity: request.material?.stockQuantity ?? 0,
+      currentQuantity: request.quantity,
+      newQuantity: String(request.quantity + (request.material?.packSize || 1)),
+    });
+    await handleViewDetail(request.id);
+  }
+
+  async function handleIncreaseSubmit(event) {
+    event.preventDefault();
+    if (!increaseForm) return;
+    try {
+      const parsedQuantity = increaseForm.newQuantity === "" ? null : Number(increaseForm.newQuantity);
+      const data = await increaseRequestQuantity(increaseForm.id, parsedQuantity);
+      setBanner({
+        type: "ok",
+        text: `Đã tăng số lượng yêu cầu #${increaseForm.id} lên ${data.request.quantity} (phí tăng thêm: ${money(data.fee)})`,
+      });
+      setSelectedDetail({ request: data.request, history: data.history });
+      setIncreaseForm(null);
       await refreshList();
     } catch (err) {
       setBanner({ type: "err", text: err.message });
@@ -163,7 +216,7 @@ export default function App() {
         <table>
           <thead>
             <tr>
-              <th>ID</th><th>Vật tư</th><th>Phòng ban</th><th>Ngày cần</th><th>Số lượng</th><th>Tiền hàng</th><th>Trạng thái</th><th>Thao tác</th>
+              <th>ID</th><th>Vật tư</th><th>Phòng ban</th><th>Ngày cần</th><th>Số lượng</th><th>Lần tăng</th><th>Tiền hàng</th><th>Trạng thái</th><th>Thao tác</th>
             </tr>
           </thead>
           <tbody>
@@ -174,20 +227,92 @@ export default function App() {
                 <td>{request.departmentName}</td>
                 <td>{request.neededDate}</td>
                 <td>{request.quantity}</td>
+                <td>{request.modifyCount}/3</td>
                 <td>{money(request.baseAmount + request.addedAmount)}</td>
                 <td>{STATUS_LABELS[request.status] || request.status}</td>
                 <td>
-                  {request.status === "PENDING" && (
-                    <button type="button" onClick={() => handleApprove(request.id)}>
-                      Duyệt
+                  <div className="actions-cell">
+                    {request.status === "PENDING" && (
+                      <button type="button" onClick={() => handleApprove(request.id)}>
+                        Duyệt
+                      </button>
+                    )}
+                    {(request.status === "PENDING" || request.status === "APPROVED") && (
+                      <button type="button" onClick={() => openIncreaseForm(request)}>
+                        Tăng SL
+                      </button>
+                    )}
+                    <button type="button" className="secondary" onClick={() => handleViewDetail(request.id)}>
+                      Chi tiết
                     </button>
-                  )}
+                  </div>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
+
+      {increaseForm && (
+        <div className="card">
+          <h3>Tăng số lượng yêu cầu #{increaseForm.id}</h3>
+          <div className="meta">
+            Vật tư: {increaseForm.materialName} · Hiện tại: {increaseForm.currentQuantity} · Quy cách: {increaseForm.packSize} · Tồn kho: {increaseForm.stockQuantity} · Tăng thêm tối đa 60 đơn vị/lần
+          </div>
+          <form className="filter-row" onSubmit={handleIncreaseSubmit}>
+            <input
+              type="number"
+              aria-label="Số lượng mới"
+              value={increaseForm.newQuantity}
+              onChange={(e) => setIncreaseForm({ ...increaseForm, newQuantity: e.target.value })}
+            />
+            <button type="submit">Xác nhận tăng</button>
+            <button type="button" className="secondary" onClick={() => setIncreaseForm(null)}>
+              Hủy
+            </button>
+          </form>
+        </div>
+      )}
+
+      {selectedDetail && (
+        <div className="card">
+          <div className="detail-header">
+            <h3>Chi tiết &amp; Lịch sử tăng số lượng — Yêu cầu #{selectedDetail.request.id}</h3>
+            <button type="button" className="secondary" onClick={() => setSelectedDetail(null)}>
+              Đóng
+            </button>
+          </div>
+          <div className="meta">
+            Vật tư: {selectedDetail.request.material?.name} · Phòng ban: {selectedDetail.request.departmentName} · Trạng thái:{" "}
+            {STATUS_LABELS[selectedDetail.request.status] || selectedDetail.request.status} · Số lần tăng:{" "}
+            {selectedDetail.request.modifyCount}/3 · Tiền gốc: {money(selectedDetail.request.baseAmount)} · Phí tăng thêm:{" "}
+            {money(selectedDetail.request.addedAmount)}
+          </div>
+          {selectedDetail.history.length === 0 ? (
+            <div className="meta">Chưa có lịch sử tăng số lượng.</div>
+          ) : (
+            <table>
+              <thead>
+                <tr>
+                  <th>Lần</th><th>SL cũ</th><th>SL mới</th><th>Tăng thêm</th><th>Phí tăng thêm</th><th>Ngày tạo</th>
+                </tr>
+              </thead>
+              <tbody>
+                {selectedDetail.history.map((log, index) => (
+                  <tr key={log.id || index}>
+                    <td>{index + 1}</td>
+                    <td>{log.oldQuantity}</td>
+                    <td>{log.newQuantity}</td>
+                    <td>+{log.addedQuantity}</td>
+                    <td>{money(log.fee)}</td>
+                    <td>{log.createdAt}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
     </div>
   );
 }

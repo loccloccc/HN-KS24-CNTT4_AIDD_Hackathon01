@@ -15,6 +15,7 @@ import com.stockroom.model.MaterialCategory;
 import com.stockroom.model.RequestStatus;
 import com.stockroom.repository.IssueRequestRepository;
 import com.stockroom.repository.MaterialRepository;
+import com.stockroom.repository.QuantityIncreaseLogRepository;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
@@ -35,11 +36,15 @@ class IssueRequestServiceTask41Test {
   @Mock
   private MaterialRepository materialRepository;
 
+  @Mock
+  private QuantityIncreaseLogRepository quantityIncreaseLogRepository;
+
   private IssueRequestService service;
 
   @BeforeEach
   void setUp() {
-    service = new IssueRequestService(issueRequestRepository, materialRepository, TODAY);
+    service = new IssueRequestService(
+        issueRequestRepository, materialRepository, quantityIncreaseLogRepository, TODAY);
   }
 
   private Material samplePaperMaterial() {
