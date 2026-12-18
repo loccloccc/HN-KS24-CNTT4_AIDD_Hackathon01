@@ -20,6 +20,7 @@ import java.time.format.DateTimeParseException;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -44,6 +45,7 @@ public class IssueRequestService {
   @PersistenceContext
   private EntityManager entityManager;
 
+  @Autowired
   public IssueRequestService(
       IssueRequestRepository issueRequestRepository,
       MaterialRepository materialRepository,
@@ -275,14 +277,15 @@ public class IssueRequestService {
 
   @Transactional
   public IssueRequest issueRequest(Long requestId, String rawDeliveryType) {
-    if (rawDeliveryType == null || rawDeliveryType.isBlank()) {
-      throw new ApiException(HttpStatus.BAD_REQUEST, "deliveryType is required");
-    }
     DeliveryType deliveryType;
-    try {
-      deliveryType = DeliveryType.valueOf(rawDeliveryType);
-    } catch (IllegalArgumentException ex) {
-      throw new ApiException(HttpStatus.BAD_REQUEST, "deliveryType must be PICKUP or DOOR");
+    if (rawDeliveryType == null || rawDeliveryType.isBlank()) {
+      deliveryType = DeliveryType.PICKUP;
+    } else {
+      try {
+        deliveryType = DeliveryType.valueOf(rawDeliveryType.trim());
+      } catch (IllegalArgumentException ex) {
+        throw new ApiException(HttpStatus.BAD_REQUEST, "deliveryType must be PICKUP or DOOR");
+      }
     }
 
     IssueRequest request = issueRequestRepository.findByIdForUpdate(requestId)

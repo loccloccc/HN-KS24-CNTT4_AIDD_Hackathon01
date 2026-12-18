@@ -80,15 +80,23 @@ class IssueRequestControllerTask43Test {
   }
 
   @Test
-  void issueRequest_invalidBodyOrDeliveryType_returns400ErrorJson() throws Exception {
-    when(issueRequestService.issueRequest(401L, null))
-        .thenThrow(new ApiException(HttpStatus.BAD_REQUEST, "deliveryType is required"));
-    when(issueRequestService.issueRequest(401L, "EXPRESS"))
-        .thenThrow(new ApiException(HttpStatus.BAD_REQUEST, "deliveryType must be PICKUP or DOOR"));
+  void issueRequest_omittedBody_defaultsToPickupAndReturns200() throws Exception {
+    IssueRequest pickupIssued = sampleIssuedRequest();
+    pickupIssued.setDeliveryType(DeliveryType.PICKUP);
+    pickupIssued.setDeliveryFee(0);
+    when(issueRequestService.issueRequest(401L, null)).thenReturn(pickupIssued);
 
     mockMvc.perform(post("/api/requests/401/issue"))
-        .andExpect(status().isBadRequest())
-        .andExpect(jsonPath("$.error").value("deliveryType is required"));
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.request.id").value(401))
+        .andExpect(jsonPath("$.request.status").value("ISSUED"))
+        .andExpect(jsonPath("$.request.deliveryType").value("PICKUP"));
+  }
+
+  @Test
+  void issueRequest_invalidBodyOrDeliveryType_returns400ErrorJson() throws Exception {
+    when(issueRequestService.issueRequest(401L, "EXPRESS"))
+        .thenThrow(new ApiException(HttpStatus.BAD_REQUEST, "deliveryType must be PICKUP or DOOR"));
 
     mockMvc.perform(post("/api/requests/401/issue")
             .contentType(MediaType.APPLICATION_JSON)

@@ -86,8 +86,8 @@
 
 ### 2.3. Task 4.3 — Xuất kho, tính phí và báo cáo tháng
 1. **Xuất kho (`POST /api/requests/{id}/issue` — xem lưu ý về URL chưa xác minh tại Mục 8.2):**
-   - Đầu vào JSON: `{"deliveryType": "PICKUP" | "DOOR"}`.
-   - Kiểm tra `deliveryType`: Bắt buộc có giá trị hợp lệ là `PICKUP` hoặc `DOOR` (không phân biệt hay phân biệt hoa thường xem quy ước `RequestStatus`: dùng tên enum chính xác `PICKUP`/`DOOR`; nếu null, rỗng hoặc khác giá trị hợp lệ trả `400 Bad Request`).
+   - Đầu vào JSON: `{"deliveryType": "PICKUP" | "DOOR"}` (tùy chọn).
+   - Kiểm tra `deliveryType`: Mặc định `PICKUP` nếu không truyền (`null` hoặc rỗng/chỉ khoảng trắng); nếu có truyền thì chỉ nhận `PICKUP` hoặc `DOOR` (khác giá trị hợp lệ trả `400 Bad Request`).
    - Tìm yêu cầu theo `id`; không tồn tại trả `404 Not Found`.
    - **Trạng thái hợp lệ:** Chỉ yêu cầu đang ở `APPROVED` mới được xuất kho. Nếu là `PENDING`, `ISSUED`, hoặc `REJECTED`, trả `409 Conflict`.
    - **Kiểm tra tồn kho:** Nếu `request.quantity > material.stockQuantity` (ví dụ ca `#8`: `quantity = 40 > stock_quantity = 30`), trả `409 Conflict`, **không trừ kho một phần và giữ nguyên trạng thái `APPROVED`** (xem Mục 8.1).
@@ -237,7 +237,7 @@ Mọi response lỗi đều trả JSON theo cấu trúc `ApiErrorResponse`:
 | `TC-43-03` | 4.3 | Xuất kho `DOOR` dưới ngưỡng (`#5`: `APPROVED`, `goodsAmount=600,000 < 1,500,000`) và trên ngưỡng (`#4`: `APPROVED`, `goodsAmount=2,500,000 >= 1,500,000`) | `200`, `#5` có `handlingFee=12,000`, `deliveryFee=30,000`, `totalAmount=642,000`; `#4` có `handlingFee=50,000`, `deliveryFee=0`, `totalAmount=2,550,000` |
 | `TC-43-03a` | 4.3 | Biên `DOOR` sát ngưỡng dưới **`1,499,999` VND** *(dùng fixture/mock unit test vì đơn giá mẫu đều chẵn nghìn: `unitPrice=1,499,999`, `qty=1`, `packSize=1`, `stock=10`, `APPROVED`)* | `200`, `handlingFee=29,000`, `deliveryFee=30,000`, `totalAmount=1,558,999` |
 | `TC-43-03b` | 4.3 | Biên `DOOR` đúng ngưỡng **`1,500,000` VND** *(hợp lệ với vật tư `#7`, `packSize=1`, `unitPrice=250,000`, `stock=25`, `qty=6`, `APPROVED`)* | `200`, `handlingFee=30,000`, `deliveryFee=0`, `totalAmount=1,530,000`, tồn kho vật tư `#7` giảm `6` |
-| `TC-43-04` | 4.3 | Xuất kho với `deliveryType` sai (`"EXPRESS"`, rỗng hoặc null) | `400`, không trừ kho |
+| `TC-43-04` | 4.3 | Xuất kho với `deliveryType` sai (`"EXPRESS"`, `"door"`), hoặc không truyền `deliveryType` | `"EXPRESS"` trả `400`, không trừ kho; không truyền `deliveryType` mặc định `PICKUP` |
 | `TC-43-05` | 4.3 | Xuất kho yêu cầu chưa duyệt (`PENDING`), đã `ISSUED`, hoặc `REJECTED` | `409`, không trừ kho |
 | `TC-43-06` | 4.3 | Xuất kho khi không đủ tồn kho (`#8`: `APPROVED`, `quantity=40 > stock=30`) | `409`, tồn kho giữ nguyên `30`, trạng thái giữ nguyên `APPROVED` |
 | `TC-43-07` | 4.3 | Xuất kho yêu cầu không tồn tại (`id=9999`) | `404` |

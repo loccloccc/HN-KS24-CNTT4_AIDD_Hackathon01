@@ -43,6 +43,7 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.aop.framework.ProxyFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -126,6 +127,13 @@ class IssueRequestServiceTask43Test {
     Lock matLock = matMethod.getAnnotation(Lock.class);
     assertThat(matLock).isNotNull();
     assertThat(matLock.value()).isEqualTo(LockModeType.PESSIMISTIC_WRITE);
+
+    var primaryCtor = IssueRequestService.class.getConstructor(
+        IssueRequestRepository.class,
+        MaterialRepository.class,
+        QuantityIncreaseLogRepository.class,
+        String.class);
+    assertThat(primaryCtor.isAnnotationPresent(Autowired.class)).isTrue();
   }
 
   @Test
@@ -235,8 +243,29 @@ class IssueRequestServiceTask43Test {
   }
 
   @Test
+  void issueRequest_omittedOrBlankDeliveryType_defaultsToPickup() {
+    Material mat = buildMaterial(12L, MaterialCategory.OFFICE, 72000, 100);
+    for (String omittedType : new String[] {null, "", "   "}) {
+      mat.setStockQuantity(100);
+      IssueRequest req = buildApprovedRequest(102L, mat, 10, 720000, 0);
+      when(issueRequestRepository.findByIdForUpdate(102L)).thenReturn(Optional.of(req));
+      when(materialRepository.findByIdForUpdate(12L)).thenReturn(Optional.of(mat));
+      when(materialRepository.save(any(Material.class))).thenAnswer(inv -> inv.getArgument(0));
+      when(issueRequestRepository.save(any(IssueRequest.class))).thenAnswer(inv -> inv.getArgument(0));
+
+      IssueRequest issued = service.issueRequest(102L, omittedType);
+      assertThat(issued.getStatus()).isEqualTo(RequestStatus.ISSUED);
+      assertThat(issued.getDeliveryType()).isEqualTo(DeliveryType.PICKUP);
+      assertThat(issued.getHandlingFee()).isEqualTo(14000);
+      assertThat(issued.getDeliveryFee()).isEqualTo(0);
+      assertThat(issued.getTotalAmount()).isEqualTo(734000);
+      assertThat(mat.getStockQuantity()).isEqualTo(90);
+    }
+  }
+
+  @Test
   void issueRequest_invalidDeliveryTypeOrStatusOrMissingIds_throwsExpectedErrors() {
-    for (String badType : new String[] {null, "", "   ", "EXPRESS", "door"}) {
+    for (String badType : new String[] {"EXPRESS", "door"}) {
       assertThatThrownBy(() -> service.issueRequest(400L, badType))
           .isInstanceOf(ApiException.class)
           .satisfies(ex -> assertThat(((ApiException) ex).getStatus()).isEqualTo(HttpStatus.BAD_REQUEST));
